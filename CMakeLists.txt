@@ -1,3 +1,4 @@
+set(SEQLIB_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/bbcpputil/third_party/SeqLib)
 cmake_minimum_required(VERSION 3.18)
 set( CMAKE_CXX_STANDARD 14 )
 project (codecsuite LANGUAGES CXX)
@@ -18,14 +19,13 @@ include_directories(include)
 include_directories(bbcpputil/third_party/seqan/include/)
 
 set( CMAKE_EXE_LINKER_FLAGS " ${CMAKE_EXE_LINKER_FLAGS} -static-libgcc -static-libstdc++ -L. ")
-set( CPP_LIBS ${CPP_LIBS} seqlib bwa fml hts bz2)
+set( CPP_LIBS ${CPP_LIBS} "-Wl,--start-group" seqlib bwa fml "${SEQLIB_ROOT}/lib/libhts.a" "-Wl,--end-group" bz2)
 set( CPP_LIBS ${CPP_LIBS} dl )
 set( CPP_LIBS ${CPP_LIBS} z lzma)
 set( CPP_LIBS ${CPP_LIBS} OpenMP::OpenMP_CXX)
 
 include_directories(bbcpputil/include)
 
-set(SEQLIB_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/bbcpputil/third_party/SeqLib)
 find_library(SEQLIB_LIBRARY
         NAMES seqlib
         PATHS ${SEQLIB_ROOT}
