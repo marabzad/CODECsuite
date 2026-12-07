@@ -184,13 +184,13 @@ class InsertSeqFactory {
       }
       auto itfind = id_inserts_.find(b.Qname());
       if (itfind == id_inserts_.end()) {
-        for(auto it  : id_inserts_) {
+        for(auto& it  : id_inserts_) {
           it.second.Mate();
-          for (auto seg: it.second.paired()) {
+          for (const auto& seg: it.second.paired()) {
             ret.push_back(seg);
           }
           if (load_unpair) {
-            for (auto bam: it.second.inprogress()) {
+            for (const auto& bam: it.second.inprogress()) {
               Segments tmp(1, bam);
               ret.push_back(tmp);
             }
@@ -204,13 +204,13 @@ class InsertSeqFactory {
       }
     }
     if (!id_inserts_.empty()) {
-      for(auto it  : id_inserts_) {
+      for(auto& it  : id_inserts_) {
         it.second.Mate();
-        for (auto seg: it.second.paired()) {
+        for (const auto& seg: it.second.paired()) {
           ret.push_back(seg);
         }
         if (load_unpair) {
-          for (auto bam: it.second.inprogress()) {
+          for (const auto& bam: it.second.inprogress()) {
             Segments tmp(1, bam);
             ret.push_back(tmp);
           }
@@ -283,11 +283,11 @@ class InsertSeqFactory {
     std::vector<Segments> res;
     for(;it_ != id_inserts_.end();) {
       it_->second.Mate();
-      for (auto seg: it_->second.paired()) {
+      for (const auto& seg: it_->second.paired()) {
 
           res.push_back(seg);
       }
-      for (auto bam: it_->second.inprogress()) {
+      for (const auto& bam: it_->second.inprogress()) {
         Segments tmp(1, bam);
         res.push_back(tmp);
       }
@@ -306,7 +306,7 @@ class InsertSeqFactory {
     for (; it_ != id_inserts_.end();) {
       it_->second.Mate();
       bool found = false;
-      for (auto seg: it_->second.paired()) {
+      for (const auto& seg: it_->second.paired()) {
         if (Selector(seg, k)) {
           res.push_back(seg);
           found = true;

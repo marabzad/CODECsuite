@@ -458,10 +458,10 @@ void CycleBaseCount(const cpputil::Segments& seg,
 }
 
 
-int n_false_mut(vector<bool> v) {
+int n_false_mut(const vector<bool>& v) {
   return count(v.begin(), v.end(), false);
 }
-int n_true_mut(vector<bool> v) {
+int n_true_mut(const vector<bool>& v) {
   return count(v.begin(), v.end(), true);
 }
 
@@ -483,7 +483,9 @@ void ErrorRateDriver(vector<cpputil::Segments>& frag,
                     std::ofstream& ferr,
                     std::ofstream& known,
                     std::ofstream& readlevel,
-                    cpputil::ErrorStat& errorstat) {
+                    cpputil::ErrorStat& errorstat,
+                    const std::string* cached_ref_seq = nullptr,
+                    int32_t cached_ref_start = -1) {
 
   for (auto& seg : frag) { // a fragment may have multiple segs due to supplementary alignments
     std::vector<std::string> orig_qualities(2);
@@ -593,7 +595,7 @@ void ErrorRateDriver(vector<cpputil::Segments>& frag,
     string chrname = seg.front().ChrName(bamheader);
     // get denominator
     std::pair<int, int> q0den(0, 0);
-    auto den = cpputil::CountDenom(seg, gr, ref, chrname, blacklist, errorstat, opt.bqual_min, q0den, true, opt.count_read, false);
+    auto den = cpputil::CountDenom(seg, gr, ref, chrname, blacklist, errorstat, opt.bqual_min, q0den, true, opt.count_read, false, cached_ref_seq, cached_ref_start);
     int r1_den = den.first;
     int r2_den = den.second;
 
@@ -1198,6 +1200,16 @@ int codec_accuracy(int argc, char ** argv) {
       auto timenow = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
       std::cerr << i + 1 << " region processed. Last position: " << gr << std::ctime(&timenow) << std::endl;
     }
+    // Fetch the reference sequence once per BED region (padded) instead of once per read.
+    // CountValidBaseAndContextInMatchedBases() falls back to a per-read faidx query
+    // whenever a read's span falls outside this cached window, so this is purely a
+    // cache and cannot change results.
+    const int32_t kRefCachePad = 1000;
+    std::string region_ref_seq;
+    int32_t region_ref_start = std::max(gr.pos1 - kRefCachePad, 0);
+    int32_t region_ref_end = gr.pos2 + kRefCachePad;
+    std::string region_chrname = isf.bamheader().IDtoName(gr.chr);
+    region_ref_seq = ref.QueryRegion(region_chrname, region_ref_start, region_ref_end);
     if (isf.ReadByRegion(cpputil::ArePEAlignmentOverlapAtLeastK, gr, chunk, opt.pair_min_overlap, opt.MID_tag, opt.load_unpair)) {
       std::set<int32_t> blacklist;
       if (bcf_reader.IsOpen()) {
@@ -1249,7 +1261,9 @@ int codec_accuracy(int argc, char ** argv) {
                           ferr,
                           known,
                           readlevel,
-                          errorstat);
+                          errorstat,
+                          &region_ref_seq,
+                          region_ref_start);
         }
       } // end for
     } //end if

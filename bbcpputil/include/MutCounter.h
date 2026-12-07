@@ -174,7 +174,9 @@ inline std::pair<int, int> CountValidBaseAndContextInMatchedBases(const SeqLib::
                                                            ErrorStat& es,
                                                            int qstart,
                                                            int qend,
-                                                           bool N_is_valid) {
+                                                           bool N_is_valid,
+                                                           const std::string* cached_ref_seq = nullptr,
+                                                           int32_t cached_ref_start = -1) {
   //Valid bases are not N and baseq >= qcutoff
   if (qend <= qstart) return std::make_pair(0, 0);
   if (qend > b.AlignmentEndPosition()) {
@@ -187,7 +189,16 @@ inline std::pair<int, int> CountValidBaseAndContextInMatchedBases(const SeqLib::
   int32_t readpos = 0;
   int32_t refpos = b.Position();
   int32_t rstart = std::max(refpos - 1, 0);
-  std::string ref = refgenome.QueryRegion(chrname, rstart, b.PositionEnd()); // 1bp padding in both ends
+  std::string ref;
+  // Reuse a reference buffer fetched once per BED region instead of re-querying
+  // the faidx index for every read when the read's span falls inside it.
+  if (cached_ref_seq != nullptr && cached_ref_start >= 0 &&
+      rstart >= cached_ref_start &&
+      b.PositionEnd() < cached_ref_start + (int32_t) cached_ref_seq->size()) {
+    ref = cached_ref_seq->substr(rstart - cached_ref_start, b.PositionEnd() - rstart + 1);
+  } else {
+    ref = refgenome.QueryRegion(chrname, rstart, b.PositionEnd()); // 1bp padding in both ends
+  }
   size_t i = 0;
   for (; i < b.raw()->core.n_cigar; ++i) {
     if (bam_cigar_opchr(c[i]) == 'S')
@@ -279,7 +290,9 @@ static std::pair<int,int> CountDenom(const cpputil::Segments& seg,
                               std::pair<int, int>& nq0,
                               bool count_context,
                               int count_overhang,
-                              bool N_is_valid){
+                              bool N_is_valid,
+                              const std::string* cached_ref_seq = nullptr,
+                              int32_t cached_ref_start = -1){
   // blacklist represents a set of SNV positions that will not be counted in the error rate calculation
   int r1 = 0, r2 = 0, r1q0 = 0, r2q0 = 0;
   std::set<int> baseqblack;
@@ -294,13 +307,13 @@ static std::pair<int,int> CountDenom(const cpputil::Segments& seg,
     }
     if (not br.PairedFlag() or br.FirstFlag()) {
       if (count_context)
-        std::tie(r1,r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(br, blacklist, chrname, ref, minbq, baseqblack, es, range.first, range.second, N_is_valid);
+        std::tie(r1,r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(br, blacklist, chrname, ref, minbq, baseqblack, es, range.first, range.second, N_is_valid, cached_ref_seq, cached_ref_start);
       else
         std::tie(r1, r1q0) = cpputil::CountValidBaseInMatchedBases(br, blacklist, minbq, baseqblack,range.first, range.second, N_is_valid);
     }
     else {
       if (count_context)
-        std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(br, blacklist, chrname, ref, minbq, baseqblack, es, range.first, range.second, N_is_valid);
+        std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(br, blacklist, chrname, ref, minbq, baseqblack, es, range.first, range.second, N_is_valid, cached_ref_seq, cached_ref_start);
       else
         std::tie(r2, r2q0) = cpputil::CountValidBaseInMatchedBases(br, blacklist, minbq, baseqblack, range.first, range.second, N_is_valid);
     }
@@ -333,14 +346,14 @@ static std::pair<int,int> CountDenom(const cpputil::Segments& seg,
       size_t r1_nmask;
       if (count_context) {
         if (count_overhang == 2) {
-          std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, range_front.first, range_front.second, N_is_valid);
+          std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, range_front.first, range_front.second, N_is_valid, cached_ref_seq, cached_ref_start);
         } else if (count_overhang == 1){
           if (seg.front().ReverseFlag()) {
-            std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, overlap_back.first, range_back.first, N_is_valid);
+            std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, overlap_back.first, range_back.first, N_is_valid, cached_ref_seq, cached_ref_start);
             baseqblack.clear();
             cpputil::CountValidBaseInMatchedBases(seg.back(), blacklist, minbq, baseqblack, range_back.first, range_back.second, N_is_valid); // for blacklist only
           } else {
-            std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, overlap_front.first, range_front.first, N_is_valid);
+            std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, overlap_front.first, range_front.first, N_is_valid, cached_ref_seq, cached_ref_start);
             baseqblack.clear();
             cpputil::CountValidBaseInMatchedBases(seg.front(), blacklist, minbq, baseqblack, range_front.first, range_front.second, N_is_valid); // for blacklist only
           }
@@ -351,20 +364,20 @@ static std::pair<int,int> CountDenom(const cpputil::Segments& seg,
         if (count_overhang == 2) baseqblack.clear();// when count_overhang is true, treat R1 and R2 independently
         if (count_overhang == 1) {
           if (seg.front().ReverseFlag()) {
-            std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, range_front.first, range_front.second, N_is_valid);
+            std::tie(r1, r1q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack, es, range_front.first, range_front.second, N_is_valid, cached_ref_seq, cached_ref_start);
             std::set<int> baseqblack2;
-            auto r1_res = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack2, es, range_front.second, overlap_front.second, N_is_valid);
+            auto r1_res = cpputil::CountValidBaseAndContextInMatchedBases(seg.front(), blacklist, chrname, ref, minbq, baseqblack2, es, range_front.second, overlap_front.second, N_is_valid, cached_ref_seq, cached_ref_start);
             r1 += r1_res.first;
             r1q0 += r1_res.second;
           } else {
-            std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, range_back.first, range_back.second, N_is_valid);
+            std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, range_back.first, range_back.second, N_is_valid, cached_ref_seq, cached_ref_start);
             std::set<int> baseqblack2;
-            auto r2_res = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack2, es, range_back.second, overlap_back.second, N_is_valid);
+            auto r2_res = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack2, es, range_back.second, overlap_back.second, N_is_valid, cached_ref_seq, cached_ref_start);
             r2 += r2_res.first;
             r2q0 += r2_res.second;
           }
         } else {
-          std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, range_back.first, range_back.second, N_is_valid);
+          std::tie(r2, r2q0) = cpputil::CountValidBaseAndContextInMatchedBases(seg.back(), blacklist, chrname, ref, minbq, baseqblack, es, range_back.first, range_back.second, N_is_valid, cached_ref_seq, cached_ref_start);
         }
       }
       else { // not count context

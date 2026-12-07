@@ -465,8 +465,8 @@ int main(int argc, char ** argv) {
     std::vector<int> rp_hist(max_indel_len + 1);
     std::map<Repeat, std::vector<int>> tumor_obs;
     if (tumor_factory.ReadByRegion(cpputil::ArePEAlignmentOverlapAtLeastK, gr, tumor_chunk, 0, opt.uid_tag_name, opt.load_unpair)) {
-      for (auto rp : repeats) {
-        for (auto frag : tumor_chunk) {
+      for (const auto& rp : repeats) {
+        for (const auto& frag : tumor_chunk) {
           std::fill(rp_hist.begin(), rp_hist.end(), 0);
           if (opt.verbose) {
             std::cerr << "frag size: " << frag.size() << std::endl;
@@ -510,9 +510,9 @@ int main(int argc, char ** argv) {
     std::map<Repeat, std::vector<int>> normal_obs;
     if (!opt.normal_bam.empty()) {
       if (normal_factory.ReadByRegion(cpputil::ArePEAlignmentOverlapAtLeastK, gr, normal_chunk, 0, "", opt.load_unpair)) {
-        for (auto rp : repeats) {
-          for (auto frag : normal_chunk) {
-            for (auto seg: frag) {
+        for (const auto& rp : repeats) {
+          for (const auto& frag : normal_chunk) {
+            for (const auto& seg: frag) {
 
 
               if (!SegOverlapRepeat(seg, rp, true, true, opt.anchor)) continue;
