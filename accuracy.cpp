@@ -1178,6 +1178,17 @@ int codec_accuracy(int argc, char ** argv) {
   if (opt.detail_qscore_prof) {
     errorstat = cpputil::ErrorStat({0,10,20,30}, L);
   }
+  // Make sure the -q/--baseq cutoff always gets its own output column: qpass_rate's
+  // numerator is accumulated into qcut_neval[opt.bqual_min] regardless of which
+  // ErrorStat constructor ran above, but that bucket was previously only *printed*
+  // when opt.bqual_min happened to already be in errorstat.cutoffs (i.e. only with
+  // --detail_qscore_prof and only if bqual_min was one of {0,10,20,30}). Without
+  // this, qpass_rate cannot be reconstructed from the output file alone - e.g. when
+  // merging per-shard outputs from a region-parallel run.
+  if (opt.bqual_min > 0 &&
+      std::find(errorstat.cutoffs.begin(), errorstat.cutoffs.end(), opt.bqual_min) == errorstat.cutoffs.end()) {
+    errorstat.cutoffs.push_back(opt.bqual_min);
+  }
 
   cpputil::TargetLayout tl(isf.bamheader(), opt.bed_file);
   // SeqLib::GenomicRegion gr;
@@ -1318,13 +1329,14 @@ int codec_accuracy(int argc, char ** argv) {
                            "nindel_filtered_by_overlap_SNP",
                            "qpass_rate"};
 
-  //for (const auto& duo : errorstat.qcut_nerrors) {
-//    header.push_back("all_n_bases_eval" );
-//    header.push_back("all_n_errors" );
-//    header.push_back("all_erate" );
-    header.push_back("q0_R1_n_bases_eval" );
-    header.push_back("q0_R2_n_bases_eval" );
-  //}
+  // One {R1,R2}_n_bases_eval column pair per tracked cutoff. With the default
+  // cutoffs={0} this is unchanged from before (q0_R1_n_bases_eval,
+  // q0_R2_n_bases_eval); it now also covers opt.bqual_min (see above) and, with
+  // --detail_qscore_prof, {0,10,20,30}.
+  for (const auto& qcut : errorstat.cutoffs) {
+    header.push_back("q" + std::to_string(qcut) + "_R1_n_bases_eval");
+    header.push_back("q" + std::to_string(qcut) + "_R2_n_bases_eval");
+  }
   stat << cpputil::join(header, "\t") << std::endl;
   stat << std::to_string(opt.bqual_min) + "/" + std::to_string(opt.count_read)  << '\t'
        << opt.fragend_dist_filter << '\t'
