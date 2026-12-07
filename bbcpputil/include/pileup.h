@@ -217,70 +217,78 @@ static int ScanIndel(PileHandler *input,
    */
 
   //std::cerr << "scan indels" <<std::endl;
-  bam_mplp_t mplp = NULL;
-  const bam_pileup1_t *pileups[1] = { NULL };
-  int n_plp[1] = { 0 };
   int tid = bam_name2id(input->fp_hdr.get(), chrom.c_str());
   if (tid < 0) {
     fprintf(stderr, "%s not found for \"%s\"\n", chrom.c_str(), input->fname.c_str());
-    bam_mplp_destroy(mplp);
     return -1;
   }
   int slen = indel < 0 ? abs(indel) : 1;
   int depth = 0;
   exact_match = 0;
   int search;
-  //search from the middle and clockwise
-  for (int search1 = 0; search1 < slen + 2 * wiggle; ++search1) {
-    if (search1 >= slen + wiggle) search = slen + wiggle - search1 - 1;
-    else search = search1;
 
+  // The old implementation reinitialized the htslib pileup engine (new iterator +
+  // bam_mplp_init/destroy) once per 1bp search offset, i.e. up to (slen + 2*wiggle)
+  // times per candidate indel. Each reinit re-walks the BAM index and re-fetches
+  // every read overlapping that 1bp window from scratch.
+  // Instead, do a single pileup pass over the whole [win_start, win_end) span this
+  // loop ever visits, cache the per-position stats, then replay the exact same
+  // middle-outward early-exit decision logic against the cache. Output is
+  // unchanged: at any given position the pileup column (and hence the stats
+  // computed from it) is identical whether produced by a 1bp query or as part of
+  // one continuous scan, since both are defined purely by which reads overlap
+  // that position.
+  struct PosStat {
+    int d = 0;              // reads passing the baseq/refskip filter
+    int exact_inc = 0;       // contribution to the (never-reset) exact_match accumulator
+    int fuzzy = 0;            // per-position fuzzy_match (reset every position, like the original)
+    std::map<char, int> nuc_cnt;
+    std::set<std::string> readnames;
+  };
+  int win_start = tpos - wiggle;
+  int win_end = tpos + slen + wiggle; // exclusive
+  std::map<int, PosStat> pos_stats;
+  {
+    bam_mplp_t mplp = NULL;
+    const bam_pileup1_t *pileups[1] = { NULL };
+    int n_plp[1] = { 0 };
+    int wtid = tid, pos, n = 0;
     if (input->iter) input->iter.reset();
-    input->iter = std::shared_ptr<hts_itr_t>( sam_itr_queryi(input->idx.get(), tid, tpos + search, tpos + search + 1), hts_itr_delete());
-
+    input->iter = std::shared_ptr<hts_itr_t>( sam_itr_queryi(input->idx.get(), tid, win_start, win_end), hts_itr_delete());
     mplp = bam_mplp_init(1, PileHandler::readaln, (void **) &input);
     if (!mplp) {
       perror("bam_plp_init");
-      bam_mplp_destroy(mplp);
       return -1;
     }
     if (handle_overlap) {
       bam_mplp_init_overlaps(mplp);
     }
-
-    fuzzy_match = 0;
-    int pos, n=0, d=0;
-    std::set<std::string> readnames;
-    //std::cerr << "search: " << search << "\t" << "tpos: " << tpos << std::endl;
-    std::map<char, int> nuc_cnt;
-    std::string refbase = ref.QueryRegion(chrom, tpos+search, tpos+search);
-    while ((n = bam_mplp_auto(mplp, &tid, &pos, n_plp, pileups)) > 0) {
-      if (tid < 0) break;
-      if (tid >= input->fp_hdr->n_targets) {
+    while ((n = bam_mplp_auto(mplp, &wtid, &pos, n_plp, pileups)) > 0) {
+      if (wtid < 0) break;
+      if (wtid >= input->fp_hdr->n_targets) {
         fprintf(stderr,
                 "bam_mplp_auto returned tid %d >= header n_targets %d\n",
-                tid, input->fp_hdr->n_targets);
+                wtid, input->fp_hdr->n_targets);
+        bam_mplp_destroy(mplp);
         return -1;
       }
-      if (pos != tpos + search) {continue;}
-
+      if (pos < win_start || pos >= win_end) continue;
+      int search_at_pos = pos - tpos;
+      PosStat& st = pos_stats[pos];
       for (int j = 0; j  < n_plp[0]; ++j) {
         const bam_pileup1_t *pi = pileups[0] + j;
         uint8_t *qq = bam_get_qual(pi->b);
-//        if (diff_bam) {
-//          std::cerr <<(int) qq[pi->qpos] << ", " << indel << ", " << search <<", " <<pi->indel <<std::endl;
-//        }
         if (qq[pi->qpos] < minbq or pi->is_refskip)  continue;
-        ++d;
+        ++st.d;
         if (not handle_overlap) {
-          readnames.emplace(bam_get_qname(pi->b));
+          st.readnames.emplace(bam_get_qname(pi->b));
         }
         if (pi->indel != 0) { // is anchor base of a indel
           if (pi->qpos < pi->b->core.l_qseq) {
             if (pi->indel < 0) { // DEL
-              if (indel == pi->indel && search == 0) ++exact_match;
+              if (indel == pi->indel && search_at_pos == 0) ++st.exact_inc;
               else {
-                ++fuzzy_match;
+                ++st.fuzzy;
               }
             } else { // INS
               std::string inseq(pi->indel, '.');
@@ -288,46 +296,66 @@ static int ScanIndel(PileHandler *input,
                 if (pi->qpos + i + 1 == pi->b->core.l_qseq) break;
                 inseq[i] = seq_nt16_str[bam_seqi(bam_get_seq(pi->b), pi->qpos + i + 1)];
               }
-              if (indel == pi->indel && inseq == seq) ++exact_match;
-              else ++fuzzy_match;
+              if (indel == pi->indel && inseq == seq) ++st.exact_inc;
+              else ++st.fuzzy;
             }
           }
         }
         if (!pi->is_del) { //if not DEL
           char cc = seq_nt16_str[bam_seqi(bam_get_seq(pi->b), pi->qpos)];
-          ++nuc_cnt[cc];
+          ++st.nuc_cnt[cc];
         }
         else {
-          ++nuc_cnt['-'];
+          ++st.nuc_cnt['-'];
         }
       }
-      //printf("%s\t%d\t%d\t%d\t%d\n", input->fp_hdr->target_name[tid], pos+1, n_plp[0], nuc_cnt, non_del_cnt);
-    }
-    if (not handle_overlap) {
-      d = (int) readnames.size();
-    }
-    if (search == 0) depth = d;
-    if (not handle_overlap) {
-      depth = (int) readnames.size();
     }
     if (n < 0) {
       fprintf(stderr, "bam_plp_auto failed for \"%s\"\n", input->fname.c_str());
+      bam_mplp_destroy(mplp);
       return -1;
+    }
+    bam_mplp_destroy(mplp);
+  }
+
+  static const std::map<char, int> kEmptyNucCnt;
+  //search from the middle and clockwise
+  for (int search1 = 0; search1 < slen + 2 * wiggle; ++search1) {
+    if (search1 >= slen + wiggle) search = slen + wiggle - search1 - 1;
+    else search = search1;
+
+    fuzzy_match = 0;
+    int d = 0;
+    const std::map<char, int>* nuc_cnt = &kEmptyNucCnt;
+    size_t nreadnames = 0;
+    auto cached = pos_stats.find(tpos + search);
+    if (cached != pos_stats.end()) {
+      d = cached->second.d;
+      exact_match += cached->second.exact_inc;
+      fuzzy_match = cached->second.fuzzy;
+      nuc_cnt = &cached->second.nuc_cnt;
+      nreadnames = cached->second.readnames.size();
+    }
+    std::string refbase = ref.QueryRegion(chrom, tpos+search, tpos+search);
+    if (not handle_overlap) {
+      d = (int) nreadnames;
+    }
+    if (search == 0) depth = d;
+    if (not handle_overlap) {
+      depth = (int) nreadnames;
     }
     // Exact match
     if (diff_bam && exact_match > 0) {
-      bam_mplp_destroy(mplp);
       return depth;
     }
     if ((fuzzy_match > 1 and d <= 150) or (fuzzy_match > 2 and d > 150)) {
       //std::cerr << "found " << fuzzy_match << "\t" << tpos << "," << search << std::endl;
-      bam_mplp_destroy(mplp);
       return depth;
     }
     //nearby SNV
     int max=0, secmax=0;
     char maxbase = 0, secmaxbase = 0;
-    for (auto const& it: nuc_cnt) {
+    for (auto const& it: *nuc_cnt) {
       if (it.second > max) {
         secmax = max;
         max = it.second;
@@ -342,10 +370,8 @@ static int ScanIndel(PileHandler *input,
       (depth >= mindepth && secmax > 0 && secmaxbase != refbase[0] && secmax > d * nearby_germ_min_vaf)) {
     //  std::cerr << search << std::endl;
       fuzzy_match = 2;
-      bam_mplp_destroy(mplp);
       return depth;
     }
-    bam_mplp_destroy(mplp);
   }
   //std::cerr << "depth " << non_del_cnt << std::endl;
   return depth;
