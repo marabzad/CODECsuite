@@ -264,7 +264,7 @@ int codec_filter(int argc, char ** argv) {
   while (!isf.finished()) {
     std::vector<cpputil::Segments> frag;
     while( (frag= isf.FetchReadNameSorted(opt.load_unpair)).size() > 0) {
-      for (auto seg : frag) {
+      for (auto& seg : frag) {
         assert (seg.size() == 2);
         ++ read_counter;
         int ol = cpputil::GetNumOverlapBasesPEAlignment(seg);

@@ -109,8 +109,15 @@ struct DP_Matrix {
     ncol_ = (stop_at_ref_basen == -1 ? ref.size() : stop_at_ref_basen) + 1;
   }
 
+  // matrix_ is stored as a flat row-major buffer instead of vector<vector<Element>>
+  // to avoid nrow_ separate heap allocations (and the resulting cache misses) on every
+  // Reset(), since a fresh DP_Matrix/Reset happens multiple times per read during trimming.
+  inline Element& At(int i, int j) {
+    return matrix_[(size_t) i * ncol_ + j];
+  }
+
   void Reset() {
-    matrix_ = std::vector<std::vector<Element>>(nrow_, std::vector<Element>(ncol_));
+    matrix_.assign((size_t) nrow_ * ncol_, Element());
   }
 
   void Reset(std::string query, std::string ref) {
@@ -118,7 +125,7 @@ struct DP_Matrix {
     ref_ = ref;
     nrow_ = query.size() + 1;
     ncol_ = ref.size() + 1;
-    matrix_ = std::vector<std::vector<Element>>(nrow_, std::vector<Element>(ncol_));
+    matrix_.assign((size_t) nrow_ * ncol_, Element());
   }
 
   MatchBoard SimpleSearch(const int matchs, const int mismatchs, const int gaps, const int score_cutoff) {
@@ -126,22 +133,22 @@ struct DP_Matrix {
     Reset();
     MatchBoard res;
     for (int i = 1; i < nrow_; ++i) {
-      matrix_[i][0].dir = 1;
-      matrix_[i][0].score = i * gaps;
+      At(i, 0).dir = 1;
+      At(i, 0).score = i * gaps;
     }
     for (int j = 1; j < ncol_; ++j) {
       for (int i = 1; i < nrow_; ++i) {
-        int best_score = matrix_[i - 1][j - 1].score + (query_[i - 1] == ref_[j - 1] ? matchs : mismatchs);
+        int best_score = At(i - 1, j - 1).score + (query_[i - 1] == ref_[j - 1] ? matchs : mismatchs);
         int best_dir = 0;
-        if (matrix_[i - 1][j].score + gaps > best_score) {
-          best_score = matrix_[i - 1][j].score + gaps;
+        if (At(i - 1, j).score + gaps > best_score) {
+          best_score = At(i - 1, j).score + gaps;
           best_dir = 1;
         }
-        if (matrix_[i][j - 1].score + gaps > best_score) {
-          best_score = matrix_[i][j - 1].score + gaps;
+        if (At(i, j - 1).score + gaps > best_score) {
+          best_score = At(i, j - 1).score + gaps;
           best_dir = -1;
         }
-        matrix_[i][j] = Element(best_dir, best_score);
+        At(i, j) = Element(best_dir, best_score);
         if (best_score >= score_cutoff) {
           res.max_i = i;
           res.max_j = j;
@@ -160,40 +167,40 @@ struct DP_Matrix {
     // init first row and col
     for (int i = 1; i < nrow_; ++i) {
       if (q_no_5clip) {
-        matrix_[i][0].score = i * gaps;
+        At(i, 0).score = i * gaps;
       }
-      matrix_[i][0].dir = 1;
+      At(i, 0).dir = 1;
     }
     if (r_no_5clip) {
       for (int j = 1; j < ncol_; ++j) {
-        matrix_[0][j].score = j *gaps;
+        At(0, j).score = j *gaps;
       }
     }
     for (int j = 1; j < ncol_; ++j) {
       for (int i = 1; i < nrow_; ++i) {
-        int best_score = matrix_[i - 1][j - 1].score + (query_[i - 1] == ref_[j - 1] ? matchs : mismatchs);
+        int best_score = At(i - 1, j - 1).score + (query_[i - 1] == ref_[j - 1] ? matchs : mismatchs);
         int best_dir = 0;
-        if (matrix_[i - 1][j].score + gaps > best_score) {
-          best_score = matrix_[i - 1][j].score + gaps;
+        if (At(i - 1, j).score + gaps > best_score) {
+          best_score = At(i - 1, j).score + gaps;
           best_dir = 1;
         }
-        if (matrix_[i][j - 1].score + gaps > best_score) {
-          best_score = matrix_[i][j - 1].score + gaps;
+        if (At(i, j - 1).score + gaps > best_score) {
+          best_score = At(i, j - 1).score + gaps;
           best_dir = -1;
         }
-        matrix_[i][j] = Element(best_dir, best_score);
+        At(i, j) = Element(best_dir, best_score);
         if (best_score > res.max_score) {
           res.max_i = i;
           res.max_j = j;
           res.max_score = best_score;
         }
       }
-      if (matrix_[nrow_ - 1][j].score > res.last_row_max_score) {
-        res.last_row_max_score = matrix_[nrow_ - 1][j].score;
+      if (At(nrow_ - 1, j).score > res.last_row_max_score) {
+        res.last_row_max_score = At(nrow_ - 1, j).score;
         res.last_row_max_j = j;
       }
     }
-    res.global_max_score = matrix_[nrow_-1][ncol_-1].score;
+    res.global_max_score = At(nrow_ - 1, ncol_ - 1).score;
     return res;
   }
 
@@ -215,7 +222,7 @@ struct DP_Matrix {
     //BackTrace
     // prepare for search, max_i, max_j are the end positions of the match
     while (ii > 0) {
-      switch (matrix_[ii][start_j].dir) {
+      switch (At(ii, start_j).dir) {
         case -1:start_j--;
           res.refgap += ref_[start_j];
           res.querygap += '-';
@@ -286,7 +293,7 @@ struct DP_Matrix {
   std::string ref_;
   int nrow_;
   int ncol_;
-  std::vector<std::vector<Element>> matrix_;
+  std::vector<Element> matrix_;
 };
 
 class AdapterMatch {
